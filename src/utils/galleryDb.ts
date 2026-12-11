@@ -5,6 +5,9 @@ const STORE_NAME = 'videos';
 const DB_VERSION = 1;
 
 function openDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.reject(new Error('IndexedDB is unavailable'));
+  }
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
@@ -67,14 +70,33 @@ export async function extractVideoMetadataAndThumbnail(blob: Blob): Promise<{
     video.playsInline = true;
     video.src = url;
 
+    let settled = false;
+    let seekTimer: number | null = null;
+
     const cleanup = () => {
+      if (seekTimer !== null) {
+        window.clearTimeout(seekTimer);
+        seekTimer = null;
+      }
       URL.revokeObjectURL(url);
       video.remove();
     };
 
-    const timeout = window.setTimeout(() => {
+    const finish = (result: {
+      width: number;
+      height: number;
+      durationSec: number;
+      thumbnailDataUrl?: string;
+    }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
       cleanup();
-      resolve({ width: 0, height: 0, durationSec: 0 });
+      resolve(result);
+    };
+
+    const timeout = window.setTimeout(() => {
+      finish({ width: 0, height: 0, durationSec: 0 });
     }, 3500);
 
     video.onloadeddata = () => {
@@ -82,14 +104,7 @@ export async function extractVideoMetadataAndThumbnail(blob: Blob): Promise<{
       const height = video.videoHeight || 0;
       const durationSec = Number.isFinite(video.duration) ? video.duration : 0;
 
-      try {
-        video.currentTime = Math.min(0.2, durationSec || 0);
-      } catch {
-        // Fallback if seek fails
-      }
-
       const captureThumb = () => {
-        window.clearTimeout(timeout);
         let thumbnailDataUrl: string | undefined;
         try {
           if (width > 0 && height > 0) {
@@ -107,18 +122,21 @@ export async function extractVideoMetadataAndThumbnail(blob: Blob): Promise<{
         } catch {
           // Ignore thumbnail errors
         }
-        cleanup();
-        resolve({ width, height, durationSec, thumbnailDataUrl });
+        finish({ width, height, durationSec, thumbnailDataUrl });
       };
 
       video.onseeked = captureThumb;
-      window.setTimeout(captureThumb, 250);
+      seekTimer = window.setTimeout(captureThumb, 300);
+
+      try {
+        video.currentTime = Math.min(0.2, durationSec || 0);
+      } catch {
+        captureThumb();
+      }
     };
 
     video.onerror = () => {
-      window.clearTimeout(timeout);
-      cleanup();
-      resolve({ width: 0, height: 0, durationSec: 0 });
+      finish({ width: 0, height: 0, durationSec: 0 });
     };
   });
 }

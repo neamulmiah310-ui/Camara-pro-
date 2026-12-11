@@ -111,10 +111,17 @@ export default function App() {
     (stream: MediaStream) => {
       stopAudioMeter();
       const audioTrack = stream.getAudioTracks()[0];
-      if (!audioTrack || typeof AudioContext === 'undefined') return;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!audioTrack || audioTrack.readyState === 'ended' || !AudioCtx) return;
 
       try {
-        const ctx = new AudioContext();
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
         audioCtxRef.current = ctx;
         const source = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
         const analyser = ctx.createAnalyser();
@@ -165,7 +172,9 @@ export default function App() {
 
       if (!navigator.mediaDevices?.getUserMedia) {
         setPermissionError(
-          'এই ব্রাউজারটি ক্যামেরা অ্যাক্সেস সমর্থন করে না। অনুগ্রহ করে Android Chrome ব্যবহার করুন।'
+          window.isSecureContext
+            ? 'এই ব্রাউজারটি ক্যামেরা অ্যাক্সেস সমর্থন করে না। অনুগ্রহ করে Android Chrome ব্যবহার করুন।'
+            : 'ক্যামেরা ব্যবহারের জন্য HTTPS নিরাপদ সংযোগ প্রয়োজন।'
         );
         setIsLoading(false);
         return;
@@ -308,6 +317,12 @@ export default function App() {
     const stream = streamRef.current;
     if (!stream || !streamInfo || isRecording) return;
 
+    if (typeof MediaRecorder === 'undefined') {
+      setSavedToast('এই ব্রাউজারটি ভিডিও রেকর্ডিং (MediaRecorder) সমর্থন করে না।');
+      window.setTimeout(() => setSavedToast(null), 4000);
+      return;
+    }
+
     chunksRef.current = [];
     const { videoBitsPerSecond, audioBitsPerSecond } = getBitratesForQuality(
       settings.qualityTier,
@@ -322,11 +337,17 @@ export default function App() {
       recorderOptions.mimeType = streamInfo.mimeType;
     }
 
+    const createRecorder = (useCustomOptions: boolean): MediaRecorder => {
+      return useCustomOptions
+        ? new MediaRecorder(stream, recorderOptions)
+        : new MediaRecorder(stream);
+    };
+
     let recorder: MediaRecorder;
     try {
-      recorder = new MediaRecorder(stream, recorderOptions);
+      recorder = createRecorder(true);
     } catch {
-      recorder = new MediaRecorder(stream);
+      recorder = createRecorder(false);
     }
 
     recordingStartFpsRef.current = streamInfo.frameRate || 30;
@@ -335,69 +356,98 @@ export default function App() {
     const fallbackHeight = streamInfo.height;
     const startTimeMs = Date.now();
 
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) {
-        chunksRef.current.push(ev.data);
-      }
-    };
-
-    recorder.onstop = async () => {
-      if (timerRef.current) {
-        window.clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-
-      const finalMime =
-        recorder.mimeType || streamInfo.mimeType || 'video/mp4';
-      const isActualMp4 = finalMime.toLowerCase().includes('mp4');
-      const ext: 'mp4' | 'webm' = isActualMp4 ? 'mp4' : 'webm';
-      const blob = new Blob(chunksRef.current, { type: finalMime });
-      chunksRef.current = [];
-
-      const filename = formatFilename(ext);
-      const elapsedSec = Math.max(1, Math.round((Date.now() - startTimeMs) / 1000));
-      const meta = await extractVideoMetadataAndThumbnail(blob);
-
-      const newItem: RecordedVideoItem = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        filename,
-        mimeType: finalMime,
-        createdAt: Date.now(),
-        durationSec: meta.durationSec > 0 ? meta.durationSec : elapsedSec,
-        width: meta.width > 0 ? meta.width : fallbackWidth,
-        height: meta.height > 0 ? meta.height : fallbackHeight,
-        fps: recordingStartFpsRef.current,
-        sizeBytes: blob.size,
-        facingMode: capturedFacing,
-        blob,
-        thumbnailDataUrl: meta.thumbnailDataUrl,
+    const attachHandlers = (rec: MediaRecorder) => {
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
       };
 
-      try {
-        await saveVideoToGallery(newItem);
-      } catch {
-        // Continue even if IndexedDB quota is constrained
-      }
+      rec.onerror = () => {
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        setIsRecording(false);
+        setIsPaused(false);
+        setRecordingSeconds(0);
+        setSavedToast('ভিডিও রেকর্ডিংয়ের সময় হার্ডওয়্যার এনকোডার এরর হয়েছে।');
+        window.setTimeout(() => setSavedToast(null), 4000);
+      };
 
-      setGalleryVideos((prev) => [newItem, ...prev]);
+      rec.onstop = async () => {
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
 
-      // Automatically save to device Downloads/Gallery as well
-      triggerDeviceDownload(blob, filename);
+        const finalMime =
+          rec.mimeType || streamInfo.mimeType || 'video/mp4';
+        const isActualMp4 = finalMime.toLowerCase().includes('mp4');
+        const ext: 'mp4' | 'webm' = isActualMp4 ? 'mp4' : 'webm';
+        const blob = new Blob(chunksRef.current, { type: finalMime });
+        chunksRef.current = [];
 
-      setSavedToast(
-        `ভিডিও সেভ হয়েছে: ${newItem.width}×${newItem.height} · ${ext.toUpperCase()} (${formatBytes(
-          newItem.sizeBytes
-        )})`
-      );
-      window.setTimeout(() => setSavedToast(null), 4500);
+        const filename = formatFilename(ext);
+        const elapsedSec = Math.max(1, Math.round((Date.now() - startTimeMs) / 1000));
+        const meta = await extractVideoMetadataAndThumbnail(blob);
 
-      setIsRecording(false);
-      setIsPaused(false);
-      setRecordingSeconds(0);
+        const newItem: RecordedVideoItem = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          filename,
+          mimeType: finalMime,
+          createdAt: Date.now(),
+          durationSec: meta.durationSec > 0 ? meta.durationSec : elapsedSec,
+          width: meta.width > 0 ? meta.width : fallbackWidth,
+          height: meta.height > 0 ? meta.height : fallbackHeight,
+          fps: recordingStartFpsRef.current,
+          sizeBytes: blob.size,
+          facingMode: capturedFacing,
+          blob,
+          thumbnailDataUrl: meta.thumbnailDataUrl,
+        };
+
+        try {
+          await saveVideoToGallery(newItem);
+        } catch {
+          // Continue even if IndexedDB quota is constrained
+        }
+
+        setGalleryVideos((prev) => [newItem, ...prev]);
+
+        // Automatically save to device Downloads/Gallery as well
+        triggerDeviceDownload(blob, filename);
+
+        setSavedToast(
+          `ভিডিও সেভ হয়েছে: ${newItem.width}×${newItem.height} · ${ext.toUpperCase()} (${formatBytes(
+            newItem.sizeBytes
+          )})`
+        );
+        window.setTimeout(() => setSavedToast(null), 4500);
+
+        setIsRecording(false);
+        setIsPaused(false);
+        setRecordingSeconds(0);
+      };
     };
 
+    attachHandlers(recorder);
+
+    try {
+      recorder.start(1000);
+    } catch {
+      try {
+        recorder = createRecorder(false);
+        attachHandlers(recorder);
+        recorder.start(1000);
+      } catch {
+        setSavedToast('এই ডিভাইসে রেকর্ডিং শুরু করা যায়নি। সেটিংস পরিবর্তন করে চেষ্টা করুন।');
+        window.setTimeout(() => setSavedToast(null), 4000);
+        return;
+      }
+    }
+
     recorderRef.current = recorder;
-    recorder.start(1000);
     setIsRecording(true);
     setIsPaused(false);
     setRecordingSeconds(0);

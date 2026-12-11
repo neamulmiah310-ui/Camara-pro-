@@ -274,14 +274,24 @@ function makeRange(
 }
 
 export function extractCapabilitiesReport(track: MediaStreamTrack): CameraCapabilitiesReport {
-  const caps: ExtendedTrackCapabilities =
-    typeof track.getCapabilities === 'function'
-      ? (track.getCapabilities() as ExtendedTrackCapabilities)
-      : {};
-  const settings: ExtendedTrackSettings =
-    typeof track.getSettings === 'function'
-      ? (track.getSettings() as ExtendedTrackSettings)
-      : {};
+  let caps: ExtendedTrackCapabilities = {};
+  let settings: ExtendedTrackSettings = {};
+
+  try {
+    if (typeof track.getCapabilities === 'function') {
+      caps = (track.getCapabilities() as ExtendedTrackCapabilities) || {};
+    }
+  } catch {
+    caps = {};
+  }
+
+  try {
+    if (typeof track.getSettings === 'function') {
+      settings = (track.getSettings() as ExtendedTrackSettings) || {};
+    }
+  } catch {
+    settings = {};
+  }
 
   const supportedConstraints = navigator.mediaDevices?.getSupportedConstraints
     ? (navigator.mediaDevices.getSupportedConstraints() as Record<string, boolean>)
