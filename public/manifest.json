@@ -1,0 +1,10 @@
+{
+  "name": "ProCam 1080 Video Camera",
+  "short_name": "ProCam 1080",
+  "description": "1080p 30FPS 9:16 Vertical Video Camera with Manual Focus, Exposure, Zoom & Flashlight",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#09090b",
+  "theme_color": "#09090b"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ProCam 1080 — Android Video Camera",
+  "description": "সহজ ও সুন্দর 1080p 30FPS 9:16 MP4 ভিডিও ক্যামেরা অ্যাপ — ম্যানুয়াল ফোকাস, এক্সপোজার, জুম, ফ্ল্যাশলাইট এবং গ্যালারি সেভ সুবিধাসহ।",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
